@@ -63,6 +63,29 @@ SCRIPT = {"intervention": "compute_metrics.py",
 # judge
 # ---------------------------------------------------------------------------
 
+# The request fields the scorer sets itself. JUDGE_EXTRA_BODY is merged over the
+# request, so one of these there would replace the judge model (or its prompt)
+# while every verdict is still cached under the pinned model's name.
+RESERVED_BODY_KEYS = ("model", "messages", "temperature")
+
+
+def parse_extra_body(text):
+    """JUDGE_EXTRA_BODY as a dict, refusing anything that is not an inference option."""
+    try:
+        body = json.loads(text)
+    except json.JSONDecodeError as e:
+        raise SystemExit(f"JUDGE_EXTRA_BODY is not valid JSON: {e}")
+    if not isinstance(body, dict):
+        raise SystemExit("JUDGE_EXTRA_BODY must be a JSON object")
+    reserved = sorted(k for k in body if k in RESERVED_BODY_KEYS)
+    if reserved:
+        raise SystemExit(
+            f"JUDGE_EXTRA_BODY sets {', '.join(reserved)}, which the scorer sets "
+            "itself. Pin the judge with --judge-model or JUDGE_MODEL; the scorer "
+            "always sends temperature 0.")
+    return body
+
+
 def load_judge_env(path):
     """Read KEY=VALUE lines. Values already in the environment win."""
     out = {}
@@ -96,6 +119,8 @@ class Judge:
         self.api_key = pick(args.judge_api_key, "JUDGE_API_KEY",
                             "LOCAL_MODEL_API_KEY", "OPENROUTER_API_KEY")
         self.extra_body = pick("", "JUDGE_EXTRA_BODY", "LOCAL_MODEL_EXTRA_BODY")
+        if self.extra_body:
+            parse_extra_body(self.extra_body)
         self.workers = args.workers
         self.chunk = args.chunk
         self.timeout = args.timeout
@@ -478,7 +503,7 @@ def scorer_mode(argv):
     extra = os.environ.get("JUDGE_EXTRA_BODY")
     if extra:
         import requests
-        body = json.loads(extra)
+        body = parse_extra_body(extra)
         original_post = requests.post
 
         def post(*a, **kw):
